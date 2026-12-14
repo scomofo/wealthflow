@@ -6,18 +6,25 @@ class BackgroundSyncCoordinator {
     this.onState = onState;
     this.timer = null;
     this.running = null;
+    this.dirty = false;
     this.stopped = false;
     this.blocked = false;
   }
 
   async run(reason = 'manual') {
-    if (this.stopped || this.blocked) return null;
+    const shuttingDown = reason === 'shutdown';
+    if ((this.stopped && !shuttingDown) || this.blocked) return null;
     if (this.running) return this.running;
     this.running = (async () => {
       try {
-        const result = await this.syncOnce();
-        this.onState({ ...result, reason, at: new Date().toISOString() });
-        if (result?.state === 'conflict' || result?.state === 'remote-newer') this.blocked = true;
+        let result;
+        do {
+          this.dirty = false;
+          result = await this.syncOnce();
+          this.onState({ ...result, reason, at: new Date().toISOString() });
+          if (result?.state === 'conflict' || result?.state === 'remote-newer') this.blocked = true;
+          reason = 'save';
+        } while (this.dirty && (!this.stopped || shuttingDown) && !this.blocked);
         return result;
       } catch (error) {
         this.onState({ state: 'error', reason, message: error.message, at: new Date().toISOString() });
@@ -35,11 +42,13 @@ class BackgroundSyncCoordinator {
   }
 
   markDirty() {
-    if (this.stopped || this.blocked) return;
+    if (this.blocked) return;
+    this.dirty = true;
+    if (this.stopped) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.run('save').catch(() => {});
+      if (this.dirty) void this.run('save').catch(() => {});
     }, this.debounceMs);
   }
 
@@ -53,10 +62,8 @@ class BackgroundSyncCoordinator {
     this.timer = null;
     if (this.running) {
       try { await this.running; } catch { /* already surfaced */ }
-      return;
     }
-    this.stopped = false;
-    try { await this.run('shutdown'); } finally { this.stopped = true; }
+    await this.run('shutdown');
   }
 }
 

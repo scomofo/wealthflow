@@ -7,6 +7,7 @@ let database;
 let aiService;
 let syncCoordinator;
 let syncShuttingDown = false;
+let shutdownComplete = false;
 
 // Two instances writing to the same sql.js-backed wealthflow.db would silently
 // clobber each other (last save wins), so only one instance may run at a time.
@@ -115,20 +116,32 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (aiService) aiService.destroy();
-  if (database) database.close();
-  logger.info('WealthFlow shutting down');
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('before-quit', (event) => {
-  if (!syncCoordinator || syncShuttingDown) return;
+  if (shutdownComplete || !database) return;
   event.preventDefault();
+  if (syncShuttingDown) return;
   syncShuttingDown = true;
-  void syncCoordinator.stop()
-    .catch((error) => logger.warn('Shutdown cloud sync failed', { error: error.message }))
-    .finally(() => {
-      syncCoordinator = null;
-      app.quit();
-    });
+  void (async () => {
+    try {
+      await syncCoordinator?.stop();
+    } catch (error) {
+      logger.warn('Shutdown cloud sync failed', { error: error.message });
+    }
+    try {
+      aiService?.destroy();
+    } catch (error) {
+      logger.warn('Could not stop the AI service', { error: error.message });
+    }
+    try {
+      database.close();
+    } catch (error) {
+      logger.error('Could not close the database', { error: error.message });
+    }
+    shutdownComplete = true;
+    logger.info('WealthFlow shutting down');
+    app.quit();
+  })();
 });
